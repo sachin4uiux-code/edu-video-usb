@@ -13,12 +13,17 @@ import {
   X,
   BookOpen,
 } from "lucide-react";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { parseAutoMetadata } from "./utils/metadataParser";
 
 const STORAGE_KEY = "edu_usb_manual_metadata_v1";
 const VIDEO_EXTENSIONS = [".mp4", ".webm", ".mkv", ".mov", ".avi"];
 
+const UsbStorage = registerPlugin("UsbStorage");
+const isNative = Capacitor.getPlatform() === "android";
+
 export default function App() {
+  const [usbMessage, setUsbMessage] = useState("");
   const [videos, setVideos] = useState([]);
   const [savedOverrides, setSavedOverrides] = useState({});
   const [selectedVideo, setSelectedVideo] = useState(null);
@@ -43,6 +48,15 @@ export default function App() {
 
   // Create and clean up Object URLs when playing videos from USB
   useEffect(() => {
+    if (selectedVideo?.fileObj?.path) {
+      // Native app: stream straight from the USB drive
+      const safePath = selectedVideo.fileObj.path
+        .split("/")
+        .map(encodeURIComponent)
+        .join("/");
+      setVideoUrl(Capacitor.convertFileSrc(safePath));
+      return;
+    }
     if (!selectedVideo?.fileObj) {
       setVideoUrl(null);
       return;
@@ -71,6 +85,48 @@ export default function App() {
       }
     }
 
+    showVideos(files, usbManifest);
+  };
+
+  // Native app: scan the USB drive without any file picker
+  const scanUsb = async () => {
+    try {
+      setUsbMessage("Looking for your USB drive...");
+      let { granted } = await UsbStorage.checkAccess();
+      if (!granted) ({ granted } = await UsbStorage.requestAccess());
+      if (!granted) {
+        setUsbMessage("Allow file access for this app, come back, then press the button again.");
+        return;
+      }
+      const { drives, files, manifests } = await UsbStorage.scan();
+      let usbManifest = {};
+      manifests.forEach((text) => {
+        try {
+          usbManifest = { ...usbManifest, ...JSON.parse(text) };
+        } catch (err) {
+          console.warn("Invalid metadata.json on USB drive", err);
+        }
+      });
+      showVideos(
+        files.map((f) => ({ ...f, webkitRelativePath: f.relativePath })),
+        usbManifest,
+      );
+      setUsbMessage(
+        drives === 0
+          ? "No USB drive found. Reconnect it and try again."
+          : files.length === 0
+            ? "No videos found on the USB drive."
+            : "",
+      );
+    } catch (err) {
+      setUsbMessage(err.message);
+    }
+  };
+
+  const pickUsb = () =>
+    isNative ? scanUsb() : folderInputRef.current?.click();
+
+  const showVideos = (files, usbManifest) => {
     // 2. Filter video files and apply Dual Identification (Auto + Manual/Manifest)
     const videoFiles = files.filter((file) =>
       VIDEO_EXTENSIONS.some((ext) => file.name.toLowerCase().endsWith(ext)),
@@ -138,6 +194,13 @@ export default function App() {
       exportPayload[meta.id] = meta;
     });
 
+    if (isNative) {
+      UsbStorage.saveManifest({ data: JSON.stringify(exportPayload, null, 2) })
+        .then(() => alert("metadata.json saved to the USB drive"))
+        .catch((err) => alert(err.message));
+      return;
+    }
+
     const blob = new Blob([JSON.stringify(exportPayload, null, 2)], {
       type: "application/json",
     });
@@ -193,7 +256,7 @@ export default function App() {
             )}
 
             <button
-              onClick={() => folderInputRef.current?.click()}
+              onClick={pickUsb}
               className="flex items-center gap-2 bg-white text-indigo-700 hover:bg-indigo-50 px-4 py-2 rounded-lg text-sm font-semibold shadow-sm transition"
             >
               <Usb className="w-4 h-4" />
@@ -248,12 +311,15 @@ export default function App() {
               </p>
             </div>
             <button
-              onClick={() => folderInputRef.current?.click()}
+              onClick={pickUsb}
               className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl shadow transition flex items-center justify-center gap-2"
             >
               <Usb className="w-5 h-5" />
               Select USB Video Directory
             </button>
+            {usbMessage && (
+              <p className="mt-4 text-sm text-amber-700">{usbMessage}</p>
+            )}
           </div>
         ) : (
           /* Video Catalog & Filters */
